@@ -11,5 +11,6 @@ pub mod scan;
 pub mod serve;
 pub mod shellcfg;
 pub mod state;
+pub mod targets;
 pub mod util;
 pub mod walk;

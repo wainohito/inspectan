@@ -2,13 +2,14 @@
 //! → ClamAV for everything not explained by a package → report + baseline update.
 use crate::baseline::{Baseline, FileEntry, Meta, Origin, ShellEntry, ShellItem, ShellKind};
 use crate::clamav::{self, ClamSummary, Verdict};
-use crate::config::{Config, Matchers, Mode, Policy};
+use crate::config::{Config, Matchers, Policy};
 use crate::dpkg::{DpkgIndex, Owner};
 use crate::hash::{hash_file, hash_link};
 use crate::mac;
 use crate::report::{Finding, Report, Severity, Stats};
 use crate::shellcfg;
 use crate::state::{State, Status};
+use crate::targets;
 use crate::util::{fmt_duration, hex, hostname, local_time, now_ms, now_ns, short_id, stamp};
 use crate::walk::{self, Item, Root, Walker};
 use anyhow::{bail, Result};
@@ -284,33 +285,7 @@ fn inner(
     // --- shell startup files and the extra roots they define
     let shell_files = shellcfg::collect(&cfg.shell);
     stats.shell_files = shell_files.len() as u64;
-    let mut raw: Vec<Root> = cfg
-        .roots
-        .iter()
-        .map(|r| Root {
-            path: PathBuf::from(&r.path),
-            recursive: r.recursive,
-            mode: r.mode,
-            source: "config",
-        })
-        .collect();
-    for f in &shell_files {
-        for it in &f.items {
-            if !it.value.starts_with('/') || it.value.contains('$') {
-                continue;
-            }
-            match it.kind {
-                ShellKind::Path => raw.push(Root { path: it.value.clone().into(), recursive: false, mode: Mode::All, source: "shell" }),
-                ShellKind::LibPath => raw.push(Root { path: it.value.clone().into(), recursive: false, mode: Mode::Executables, source: "shell" }),
-                _ => {}
-            }
-        }
-    }
-    if cfg.ldconf {
-        for d in shellcfg::ld_dirs() {
-            raw.push(Root { path: d.into(), recursive: false, mode: Mode::Executables, source: "ldconf" });
-        }
-    }
+    let raw: Vec<Root> = targets::raw_roots(cfg, &shell_files).into_iter().map(|r| r.root).collect();
     let roots = walk::build_roots(raw);
     stats.roots = roots.len() as u64;
 

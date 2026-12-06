@@ -1,3 +1,12 @@
+inspectan (0.2.0-1) unstable; urgency=medium
+
+  * Add the "対象" tab to inspectan-gui: the directories scanned on this
+    machine, grouped, with the links into them and the configured ones
+    this machine does not have.
+  * New socket command "targets" and CLI "inspectan targets [--json]".
+
+ -- wainohito <wainohito@gmail.com>  Mon, 07 Dec 2026 12:00:00 +0900
+
 inspectan (0.1.0-1) unstable; urgency=medium
 
   * Initial release.

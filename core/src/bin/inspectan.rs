@@ -12,6 +12,7 @@ use std::sync::Arc;
 const USAGE: &str = "使い方:
   inspectan scan [--init [--force]] [--origin NAME] [--ack mac] [--json]
   inspectan status | report
+  inspectan targets [--json]  このマシンでの検査対象ディレクトリ
   inspectan firstboot      初回起動時の検査 (firstboot-pending がある場合のみ)
   inspectan serve          ソケット接続 1 件を処理 (systemd から起動)";
 
@@ -25,6 +26,7 @@ fn main() {
             println!("{}", serve::status_json(&State::new()));
             0
         }
+        Some("targets") => cmd_targets(&args[1..]),
         Some("report") => {
             match State::new().last_report() {
                 Some(r) => println!("{}", serde_json::to_string_pretty(&r).unwrap()),
@@ -206,4 +208,47 @@ fn cmd_firstboot() -> i32 {
         let _ = std::fs::remove_file(&marker);
     }
     code
+}
+
+fn cmd_targets(args: &[String]) -> i32 {
+    let cfg = match Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("設定エラー: {:#}", e);
+            return 2;
+        }
+    };
+    let v = inspectan_core::targets::describe(&cfg);
+    if args.iter().any(|a| a == "--json") {
+        println!("{}", v);
+        return 0;
+    }
+    println!("{} の検査対象", v["os"].as_str().unwrap_or(""));
+    for r in v["roots"].as_array().into_iter().flatten() {
+        let range = if r["recursive"].as_bool().unwrap_or(false) { "以下すべて" } else { "直下のみ" };
+        let files = if r["mode"] == "all" { "全ファイル" } else { "実行ファイル・ライブラリ" };
+        let mut line = format!("  {}  [{} / {}]", r["path"].as_str().unwrap_or(""), range, files);
+        let aliases: Vec<&str> = r["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+        if !aliases.is_empty() {
+            line.push_str(&format!("  ← {}", aliases.join(", ")));
+        }
+        println!("{}", line);
+    }
+    let links: Vec<String> = v["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| format!("{} → {}", l["path"].as_str().unwrap_or(""), l["target"].as_str().unwrap_or("")))
+        .collect();
+    if !links.is_empty() {
+        println!("リンク: {}", links.join(", "));
+    }
+    let missing: Vec<&str> = v["missing"].as_array().into_iter().flatten().filter_map(|m| m["path"].as_str()).collect();
+    if !missing.is_empty() {
+        println!("このマシンに無いため対象外: {}", missing.join(", "));
+    }
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("(一般ユーザーで実行したため、読めないホームのシェル設定は含まれていません)");
+    }
+    0
 }

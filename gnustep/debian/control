@@ -10,7 +10,7 @@ Rules-Requires-Root: no
 
 Package: inspectan-gnustep
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, ${gnustep:Depends}, inspectan (>= 0.1.0), sudo
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${gnustep:Depends}, inspectan (>= 0.2.0), sudo
 Description: tamper detection for Debian - GNUstep review and remediation app
  Inspectan.app for NeXTSPACE / NextSpace-J and GNUstep desktops: review
  findings, quarantine / delete / restore files, reinstall packages, approve

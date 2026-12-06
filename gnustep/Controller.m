@@ -104,6 +104,11 @@ static NSTableView *Table(NSScrollView **outScroll, NSRect r, NSArray *cols, id 
   NSTextField *bannerLabel;
   NSButton *bannerButton;
   NSPanel *outputPanel; /* ARC: keep the non-modal output panel alive */
+  /* targets tab */
+  NSTableView *targetsTable;
+  NSArray *trows; /* @{dir, range, files, why, header} */
+  NSTextField *targetsHead;
+  NSTextView *targetsFoot;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n
@@ -208,7 +213,11 @@ static NSTableView *Table(NSScrollView **outScroll, NSRect r, NSArray *cols, id 
   [t3 setView:[self settingsView:[tabs contentRect].size]];
   [tabs addTabViewItem:t1];
   [tabs addTabViewItem:t2];
+  NSTabViewItem *t4 = [[NSTabViewItem alloc] initWithIdentifier:@"targets"];
+  [t4 setLabel:@"対象"];
+  [t4 setView:[self targetsView:[tabs contentRect].size]];
   [tabs addTabViewItem:t3];
+  [tabs addTabViewItem:t4];
   [cv addSubview:tabs];
 }
 
@@ -275,6 +284,97 @@ static NSTableView *Table(NSScrollView **outScroll, NSRect r, NSArray *cols, id 
   [note setAutoresizingMask:NSViewWidthSizable];
   [v addSubview:note];
   return v;
+}
+
+- (NSView *)targetsView:(NSSize)sz
+{
+  NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, sz.width, sz.height)];
+  [v setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+  CGFloat W = sz.width, H = sz.height;
+  targetsHead = Label(NSMakeRect(8, H - 28, W - 16, 22), @"");
+  [targetsHead setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+  [v addSubview:targetsHead];
+  NSScrollView *sv;
+  targetsTable = Table(&sv, NSMakeRect(8, 104, W - 16, H - 136),
+                       @[ @[ @"dir", @"ディレクトリ", @260 ], @[ @"range", @"範囲", @90 ], @[ @"files", @"対象ファイル", @170 ],
+                          @[ @"why", @"理由", @300 ] ],
+                       self);
+  [targetsTable setAllowsMultipleSelection:NO];
+  [v addSubview:sv];
+  NSScrollView *fsv = [[NSScrollView alloc] initWithFrame:NSMakeRect(8, 6, W - 16, 92)];
+  [fsv setHasVerticalScroller:YES];
+  [fsv setBorderType:NSBezelBorder];
+  [fsv setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
+  targetsFoot = [[NSTextView alloc] initWithFrame:[[fsv contentView] bounds]];
+  [targetsFoot setEditable:NO];
+  [targetsFoot setAutoresizingMask:NSViewWidthSizable];
+  [fsv setDocumentView:targetsFoot];
+  [v addSubview:fsv];
+  return v;
+}
+
+static NSString *Join(id a, NSString *sep)
+{
+  return [a isKindOfClass:[NSArray class]] ? [a componentsJoinedByString:sep] : @"";
+}
+
+- (void)fillTargets:(NSDictionary *)t
+{
+  NSMutableArray *rows = [NSMutableArray array];
+  if (![t[@"type"] isEqual:@"targets"]) {
+    trows = rows;
+    [targetsTable reloadData];
+    [targetsHead setStringValue:@"検査対象を取得できませんでした（検査サービスに接続できないか、古い版です）。"];
+    [targetsFoot setString:@""];
+    return;
+  }
+  NSArray *roots = [t[@"roots"] isKindOfClass:[NSArray class]] ? t[@"roots"] : @[];
+  [targetsHead setStringValue:[NSString stringWithFormat:@"%@ で検査しているディレクトリ（%lu か所）", Str(t[@"os"]),
+                                                         (unsigned long)[roots count]]];
+  NSArray *groups = @[ @[ @"system", @"システム" ], @[ @"gnustep", @"GNUstep" ], @[ @"autorun", @"自動起動・定期実行" ],
+                       @[ @"shell", @"シェル設定で PATH に追加されたディレクトリ" ],
+                       @[ @"ldconf", @"共有ライブラリ（/etc/ld.so.conf）" ] ];
+  for (NSArray *g in groups) {
+    NSMutableArray *members = [NSMutableArray array];
+    for (NSDictionary *r in roots)
+      if ([r isKindOfClass:[NSDictionary class]] && [r[@"group"] isEqual:g[0]])
+        [members addObject:r];
+    if (![members count])
+      continue;
+    [rows addObject:@{ @"dir" : [NSString stringWithFormat:@"%@（%lu）", g[1], (unsigned long)[members count]], @"header" : @YES }];
+    for (NSDictionary *r in members) {
+      NSMutableArray *why = [NSMutableArray array];
+      if ([r[@"aliases"] count])
+        [why addObject:[NSString stringWithFormat:@"%@ からのリンク先", Join(r[@"aliases"], @"、")]];
+      if ([g[0] isEqual:@"shell"])
+        [why addObject:[@"PATH を追加: " stringByAppendingString:Join(r[@"from"], @"、")]];
+      if ([r[@"covers"] count])
+        [why addObject:[@"含む: " stringByAppendingString:Join(r[@"covers"], @"、")]];
+      [rows addObject:@{
+        @"dir" : [@"    " stringByAppendingString:Str(r[@"path"])],
+        @"range" : [r[@"recursive"] boolValue] ? @"以下すべて" : @"直下のみ",
+        @"files" : [r[@"mode"] isEqual:@"all"] ? @"全ファイル" : @"実行ファイル・ライブラリ",
+        @"why" : [why componentsJoinedByString:@"　"],
+      }];
+    }
+  }
+  trows = rows;
+  [targetsTable reloadData];
+
+  NSMutableArray *foot = [NSMutableArray array];
+  NSMutableArray *links = [NSMutableArray array];
+  for (NSDictionary *l in t[@"links"])
+    [links addObject:[NSString stringWithFormat:@"%@ → %@", Str(l[@"path"]), Str(l[@"target"])]];
+  if ([links count])
+    [foot addObject:[NSString stringWithFormat:@"リンク: %@（リンク先で検査しています）", [links componentsJoinedByString:@"、"]]];
+  NSMutableArray *missing = [NSMutableArray array];
+  for (NSDictionary *m in t[@"missing"])
+    [missing addObject:Str(m[@"path"])];
+  if ([missing count])
+    [foot addObject:[@"このマシンに無いため対象外: " stringByAppendingString:[missing componentsJoinedByString:@"、"]]];
+  [foot addObject:@"「直下のみ」はそのディレクトリ内のファイルだけを、「以下すべて」はサブディレクトリも検査します。"
+                  @"「実行ファイル・ライブラリ」は実行権のあるファイルと .so・スクリプト・systemd ユニットなどです。"];
+  [targetsFoot setString:[foot componentsJoinedByString:@"\n"]];
 }
 
 - (NSView *)settingsView:(NSSize)sz
@@ -377,6 +477,7 @@ static NSTableView *Table(NSScrollView **outScroll, NSRect r, NSArray *cols, id 
   NSArray *q = [Service query:@"quarantine-list"][@"items"];
   qitems = [q isKindOfClass:[NSArray class]] ? q : @[];
   [quarantineTable reloadData];
+  [self fillTargets:[Service query:@"targets"]];
 
   BOOL needInit = st && ![st[@"baseline"] boolValue];
   [bannerLabel setStringValue:needInit ? @"比較用データがまだありません。初回検査を実行して、現在の状態を記録してください。" : @""];
@@ -474,12 +575,16 @@ static NSTableView *Table(NSScrollView **outScroll, NSRect r, NSArray *cols, id 
 /* ------------------------------------------------------------------ table */
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tv
 {
+  if (tv == targetsTable)
+    return (NSInteger)[trows count];
   return tv == findingsTable ? (NSInteger)[visible count] : (NSInteger)[qitems count];
 }
 
 - (id)tableView:(NSTableView *)tv objectValueForTableColumn:(NSTableColumn *)col row:(NSInteger)row
 {
   NSString *k = [col identifier];
+  if (tv == targetsTable)
+    return Str(trows[row][k]);
   if (tv == findingsTable) {
     NSDictionary *f = [self findings][[visible[row] unsignedIntegerValue]];
     if ([k isEqual:@"sev"])
@@ -498,6 +603,11 @@ static NSTableView *Table(NSScrollView **outScroll, NSRect r, NSArray *cols, id 
 
 - (void)tableView:(NSTableView *)tv willDisplayCell:(id)cell forTableColumn:(NSTableColumn *)col row:(NSInteger)row
 {
+  if (tv == targetsTable && [cell respondsToSelector:@selector(setFont:)]) {
+    BOOL h = [trows[row][@"header"] boolValue];
+    [cell setFont:h ? [NSFont boldSystemFontOfSize:0] : [NSFont systemFontOfSize:0]];
+    return;
+  }
   if (tv != findingsTable || ![cell respondsToSelector:@selector(setTextColor:)])
     return;
   NSDictionary *f = [self findings][[visible[row] unsignedIntegerValue]];

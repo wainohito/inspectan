@@ -62,6 +62,14 @@ INDICATORS = [
     ("notify", "通知のみ"),
 ]
 
+TARGET_GROUPS = [
+    ("system", "システム"),
+    ("gnustep", "GNUstep"),
+    ("autorun", "自動起動・定期実行"),
+    ("shell", "シェル設定で PATH に追加されたディレクトリ"),
+    ("ldconf", "共有ライブラリ（/etc/ld.so.conf）"),
+]
+
 
 # ---------------------------------------------------------------- service / settings
 
@@ -292,6 +300,7 @@ class MainWindow(Gtk.Window):
         nb.append_page(self.build_findings(), Gtk.Label(label="検査結果"))
         nb.append_page(self.build_quarantine(), Gtk.Label(label="隔離"))
         nb.append_page(self.build_settings(), Gtk.Label(label="設定"))
+        nb.append_page(self.build_targets(), Gtk.Label(label="対象"))
         self.notebook = nb
 
         self.connect("destroy", lambda *_: app.quit())
@@ -501,6 +510,78 @@ class MainWindow(Gtk.Window):
         if pkgs and confirm(self, "パッケージを再インストールしますか？", "\n".join(pkgs), "再インストール"):
             self.run_helper("パッケージの再インストール", ["reinstall", *pkgs])
 
+    # ---- targets tab
+    def build_targets(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_border_width(6)
+        self.t_head = Gtk.Label(xalign=0)
+        self.t_head.set_line_wrap(True)
+        box.pack_start(self.t_head, False, False, 0)
+        # directory, range, files, why, bold
+        self.tstore = Gtk.TreeStore(str, str, str, str, int)
+        tree = Gtk.TreeView(model=self.tstore)
+        for i, (name, w) in enumerate([("ディレクトリ", 260), ("範囲", 90), ("対象ファイル", 160), ("理由", 300)]):
+            r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE if i == 3 else Pango.EllipsizeMode.NONE)
+            c = Gtk.TreeViewColumn(name, r, text=i, weight=4)
+            c.set_resizable(True)
+            c.set_min_width(w)
+            tree.append_column(c)
+        tree.set_tooltip_column(3)
+        self.ttree = tree
+        sw = Gtk.ScrolledWindow()
+        sw.set_vexpand(True)
+        sw.add(tree)
+        box.pack_start(sw, True, True, 0)
+        self.t_foot = Gtk.Label(xalign=0)
+        self.t_foot.set_line_wrap(True)
+        self.t_foot.set_selectable(True)
+        box.pack_start(self.t_foot, False, False, 0)
+        return box
+
+    def fill_targets(self, t):
+        self.tstore.clear()
+        if not t or t.get("type") != "targets":
+            self.t_head.set_text("検査対象を取得できませんでした（検査サービスに接続できないか、古い版です）。")
+            self.t_foot.set_text("")
+            return
+        esc = GLib.markup_escape_text
+        self.t_head.set_markup("<b>%s</b> で検査しているディレクトリ（%d か所）" % (esc(t.get("os", "")), len(t.get("roots") or [])))
+        groups = {}
+        for r in t.get("roots") or []:
+            groups.setdefault(r.get("group", "system"), []).append(r)
+        for key, title in TARGET_GROUPS:
+            rows = groups.get(key)
+            if not rows:
+                continue
+            parent = self.tstore.append(None, ["%s（%d）" % (title, len(rows)), "", "", "", Pango.Weight.BOLD])
+            for r in rows:
+                why = []
+                if r.get("aliases"):
+                    why.append("%s からのリンク先" % "、".join(r["aliases"]))
+                if key == "shell":
+                    why.append("PATH を追加: " + "、".join(r.get("from") or []))
+                if r.get("covers"):
+                    why.append("含む: " + "、".join(r["covers"]))
+                self.tstore.append(parent, [
+                    r["path"],
+                    "以下すべて" if r.get("recursive") else "直下のみ",
+                    "全ファイル" if r.get("mode") == "all" else "実行ファイル・ライブラリ",
+                    "　".join(why),
+                    Pango.Weight.NORMAL,
+                ])
+        self.ttree.expand_all()
+        foot = []
+        links = t.get("links") or []
+        if links:
+            foot.append("<b>リンク</b>　" + "、".join("%s → %s" % (esc(l["path"]), esc(l["target"])) for l in links)
+                        + "（リンク先で検査しています）")
+        missing = t.get("missing") or []
+        if missing:
+            foot.append("<b>このマシンに無いため対象外</b>　" + "、".join(esc(m["path"]) for m in missing))
+        foot.append("「直下のみ」はそのディレクトリ内のファイルだけを、「以下すべて」はサブディレクトリも検査します。"
+                    "「実行ファイル・ライブラリ」は実行権のあるファイルと .so・スクリプト・systemd ユニットなどです。")
+        self.t_foot.set_markup("\n".join(foot))
+
     # ---- settings tab
     def build_settings(self):
         g = Gtk.Grid(column_spacing=12, row_spacing=10)
@@ -696,6 +777,7 @@ class MainWindow(Gtk.Window):
         st = query("status")
         rep = query("report")
         self.report = (rep or {}).get("report")
+        self.fill_targets(query("targets"))
         q = query("quarantine-list")
         self.qstore.clear()
         for it in (q or {}).get("items") or []:

@@ -84,11 +84,20 @@ StatusNotifierItem は StatusNotifierHost が登録されている場合だけ�
 GUI の設定タブで 毎日 / 毎週 (曜日) / 毎月 (日) と時刻を選ぶと、`~/.config/systemd/user/inspectan-scheduled.timer`
 を作成します (既定はオフ、`Persistent=true` で電源オフ中の分は次回ログイン後に実行)。
 
+## 検査対象の確認
+
+GUI の「対象」タブに、このマシンで実際に検査しているディレクトリを一覧します
+(システム / GNUstep / 自動起動・定期実行 / シェル設定で PATH に追加 / ld.so.conf の分類)。
+`/bin → /usr/bin` のようなリンク、設定にあってもこのマシンに無いため対象外のディレクトリも表示します。
+一覧は検査サービス (root) が計算するため、他のユーザーのシェル設定から加わったディレクトリも含まれます。
+CLI では `sudo inspectan targets [--json]`。
+
 ## コマンド
 
 ```
 inspectan-agent scan | init | status          # ユーザー
 sudo inspectan scan [--init] [--json]         # 管理者 CLI (/usr/sbin/inspectan)
+sudo inspectan targets [--json]               # 検査対象ディレクトリの一覧
 pkexec /usr/libexec/inspectan/inspectan-helper accept|quarantine|delete|restore|reinstall|rebaseline ...
 ```
 
@@ -104,7 +113,7 @@ GNUstep 版は別のソースパッケージ `inspectan-gnustep` です。リン
 ```
 cd gnustep && dpkg-buildpackage -us -uc -b    # clang, dpkg-dev, debhelper が必要
 ```
-NextSpace-J では `/usr/NextSpace/Apps/Inspectan.app` に入り、依存に `nextspace-j-core` が付きます。
+NextSpace-J では他のアプリと同じ `/Applications/Inspectan.app` に入り、依存に `nextspace-j-core` が付きます。
 
 ## 既知の制約
 

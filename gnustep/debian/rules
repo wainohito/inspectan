@@ -1,9 +1,11 @@
 #!/usr/bin/make -f
-# Builds against NextSpace-J (/Developer) or Debian's GNUstep (/usr/share/GNUstep),
-# installing into that GNUstep's SYSTEM domain (/usr/NextSpace/Apps or /usr/lib/GNUstep/Applications).
+# Builds against NextSpace-J (/Developer) or Debian's GNUstep (/usr/share/GNUstep).
+# NextSpace-J: the LOCAL domain, /Applications, next to the other applications.
+# Debian's GNUstep: the SYSTEM domain, /usr/lib/GNUstep/Applications (its LOCAL is under /usr/local).
 GSMAKE := $(firstword $(wildcard /Developer/Makefiles/GNUstep.sh /usr/share/GNUstep/Makefiles/GNUstep.sh))
 GS := . $(GSMAKE) &&
-GSFLAGS := CC=clang OBJC=clang messages=yes GNUSTEP_INSTALLATION_DOMAIN=SYSTEM
+DOMAIN := $(if $(findstring /Developer/,$(GSMAKE)),LOCAL,SYSTEM)
+GSFLAGS := CC=clang OBJC=clang messages=yes GNUSTEP_INSTALLATION_DOMAIN=$(DOMAIN)
 
 %:
 	dh $@

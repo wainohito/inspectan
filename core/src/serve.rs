@@ -87,6 +87,13 @@ pub fn serve() -> i32 {
     match req.cmd.as_str() {
         "status" => emit(status_json(&st)),
         "report" => emit(json!({"type": "report", "report": st.last_report()})),
+        "targets" => match Config::load() {
+            Ok(cfg) => emit(crate::targets::describe(&cfg)),
+            Err(e) => {
+                emit(json!({"type": "error", "message": format!("{:#}", e)}));
+                return 1;
+            }
+        },
         "quarantine-list" => emit(json!({"type": "quarantine", "items": quarantine::list(&st)})),
         "scan" | "init" => {
             let cfg = match Config::load() {
