@@ -1,0 +1,34 @@
+#!/usr/bin/make -f
+# Builds against NextSpace-J (/Developer) or Debian's GNUstep (/usr/share/GNUstep),
+# installing into that GNUstep's SYSTEM domain (/usr/NextSpace/Apps or /usr/lib/GNUstep/Applications).
+GSMAKE := $(firstword $(wildcard /Developer/Makefiles/GNUstep.sh /usr/share/GNUstep/Makefiles/GNUstep.sh))
+GS := . $(GSMAKE) &&
+GSFLAGS := CC=clang OBJC=clang messages=yes GNUSTEP_INSTALLATION_DOMAIN=SYSTEM
+
+%:
+	dh $@
+
+override_dh_auto_clean:
+	if [ -n "$(GSMAKE)" ]; then $(GS) $(MAKE) clean $(GSFLAGS) || true; fi
+	rm -rf Inspectan.app obj
+
+override_dh_auto_build:
+	$(GS) $(MAKE) $(GSFLAGS)
+
+override_dh_auto_install:
+	$(GS) $(MAKE) install $(GSFLAGS) DESTDIR=$(CURDIR)/debian/inspectan-gnustep
+
+override_dh_auto_test:
+
+# NextSpace's libraries carry no shlibs files: their owning package is found through dpkg -S.
+override_dh_shlibdeps:
+	dh_shlibdeps -- --ignore-missing-info -l/Library/Libraries -l/usr/NextSpace/lib
+
+# ...so the package holding the GNUstep GUI library the app links to is named here.
+GSLIB := $(shell /sbin/ldconfig -p | awk '/libgnustep-gui\.so\./ {print $$NF; exit}')
+GSDEP := $(shell dpkg -S "$$(readlink -f $(GSLIB))" 2>/dev/null | head -1 | cut -d: -f1)
+override_dh_gencontrol:
+	dh_gencontrol -- -Vgnustep:Depends="$(GSDEP)"
+
+# dwz cannot read clang's DWARF 5 (the debug symbols are stripped anyway).
+override_dh_dwz:

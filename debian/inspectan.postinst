@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+
+STATE=/var/lib/inspectan
+
+if [ "$1" = configure ]; then
+    install -d -m 0755 "$STATE"
+    install -d -m 0700 "$STATE/reports" "$STATE/quarantine"
+    install -d -m 0755 "$STATE/tmp"
+    db_get inspectan/firstboot || RET=false
+    # Not running under systemd = installer chroot (d-i in-target) or an image
+    # being built (live-build): arm the automatic first-boot baseline.
+    if [ "$RET" = true ] && [ ! -d /run/systemd/system ] && [ ! -e "$STATE/baseline.bin" ]; then
+        touch "$STATE/firstboot-pending"
+    fi
+    if [ "$RET" != true ]; then
+        rm -f "$STATE/firstboot-pending"
+    fi
+fi
+
+#DEBHELPER#
+exit 0

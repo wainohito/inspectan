@@ -1,0 +1,13 @@
+target/
+sudo.txt
+*.deb
+dist/
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/inspectan/
+debian/inspectan-gui/
+gnustep/obj/
+gnustep/Inspectan.app/
+.DS_Store

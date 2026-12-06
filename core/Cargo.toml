@@ -1,0 +1,32 @@
+[package]
+name = "inspectan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Inspectan tamper detection core (dpkg integrity + ClamAV)"
+
+[lib]
+name = "inspectan_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "inspectan"
+path = "src/bin/inspectan.rs"
+
+[[bin]]
+name = "inspectan-helper"
+path = "src/bin/helper.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bincode = "1.3"
+blake3 = "1"
+md-5 = "0.10"
+rayon = "1"
+globset = "0.4"
+toml = "0.8"
+libc = "0.2"

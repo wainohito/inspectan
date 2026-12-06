@@ -1,0 +1,9 @@
+[package]
+name = "xshot"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Development aid: dump an X11 screen region to PNG (no external deps beyond x11rb)"
+
+[dependencies]
+x11rb = { version = "0.13", default-features = false }

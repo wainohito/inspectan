@@ -1,0 +1,13 @@
+[Unit]
+Description=Inspectan scan request socket
+Documentation=man:inspectan(8)
+
+[Socket]
+ListenStream=/run/inspectan/inspectan.sock
+SocketMode=0666
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

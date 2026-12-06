@@ -1,0 +1,811 @@
+#!/usr/bin/python3
+"""inspectan-gui — review Inspectan results and remediate (quarantine, delete, reinstall, approve).
+
+  inspectan-gui              main window
+  inspectan-gui --alert      "problems found" dialog, then the main window
+  inspectan-gui --first-run  explain the first scan and start it
+"""
+import json
+import os
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Pango  # noqa: E402
+
+APP = "Inspectan"
+SOCKET = os.environ.get("INSPECTAN_SOCKET", "/run/inspectan/inspectan.sock")
+HELPER = os.environ.get("INSPECTAN_HELPER", "/usr/libexec/inspectan/inspectan-helper")
+AGENT = os.environ.get("INSPECTAN_AGENT", "inspectan-agent")
+CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+SETTINGS = os.path.join(CONFIG_HOME, "inspectan", "settings.json")
+UNIT_DIR = os.path.join(CONFIG_HOME, "systemd", "user")
+TIMER = "inspectan-scheduled.timer"
+
+SEVERITY = {
+    "critical": ("重大", "dialog-error"),
+    "warning": ("警告", "dialog-warning"),
+    "info": ("情報", "dialog-information"),
+}
+STATUS = {
+    "accepted": "承認済み",
+    "quarantined": "隔離済み",
+    "reinstalled": "再インストール済み",
+}
+RESULT = {
+    "ok": "OK",
+    "problems": "問題あり",
+    "resolved": "対処済み",
+    "error": "エラー",
+    "cancelled": "中止",
+}
+ACTION_LABEL = {
+    "accept": "承認 (正常として登録)",
+    "quarantine": "隔離",
+    "reinstall": "パッケージを再インストール",
+    "ack-mac": "無効のままにする",
+}
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+WEEKDAYS_JA = ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"]
+INDICATORS = [
+    ("auto", "自動"),
+    ("menubar", "ZacOS 9 JA のメニューバー"),
+    ("sni", "メニューバー / パネル (StatusNotifierItem)"),
+    ("xembed", "システムトレイ (XEmbed: wmsystemtray など)"),
+    ("dockapp", "Dock アプリ (WindowMaker / NeXTSPACE)"),
+    ("window", "小さな進捗ウィンドウ"),
+    ("notify", "通知のみ"),
+]
+
+
+# ---------------------------------------------------------------- service / settings
+
+def query(cmd):
+    """Send one request to the service and return its first reply (or None)."""
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(10)
+        s.connect(SOCKET)
+        s.sendall((json.dumps({"cmd": cmd}) + "\n").encode())
+        line = s.makefile("r", encoding="utf-8").readline()
+        s.close()
+        return json.loads(line) if line else None
+    except OSError:
+        return None
+
+
+DEFAULT_SETTINGS = {
+    "ack_mac": False,
+    "ok_seconds": 5,
+    "indicator": "auto",
+    "seen_report": "",
+    "schedule": {"enabled": False, "frequency": "daily", "weekday": 0, "day": 1, "hour": 12, "minute": 0},
+}
+
+
+def load_settings():
+    s = json.loads(json.dumps(DEFAULT_SETTINGS))
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            data = json.load(f)
+        s.update({k: v for k, v in data.items() if k != "schedule"})
+        s["schedule"].update(data.get("schedule") or {})
+    except (OSError, ValueError):
+        pass
+    return s
+
+
+def save_settings(s):
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(s, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SETTINGS)
+
+
+def on_calendar(sc):
+    t = "%02d:%02d:00" % (int(sc["hour"]), int(sc["minute"]))
+    if sc["frequency"] == "weekly":
+        return "%s *-*-* %s" % (WEEKDAYS[int(sc["weekday"]) % 7], t)
+    if sc["frequency"] == "monthly":
+        return "*-*-%02d %s" % (int(sc["day"]), t)
+    return "*-*-* " + t
+
+
+def apply_schedule(sc):
+    """Write / enable / disable the systemd --user timer. Returns an error string or None."""
+    os.makedirs(UNIT_DIR, exist_ok=True)
+    with open(os.path.join(UNIT_DIR, "inspectan-scheduled.service"), "w") as f:
+        f.write(
+            "[Unit]\nDescription=Inspectan scheduled scan\n\n"
+            "[Service]\nType=oneshot\nExecStart=%s scan --scheduled\n" % shlex.quote(agent_path())
+        )
+    with open(os.path.join(UNIT_DIR, TIMER), "w") as f:
+        f.write(
+            "[Unit]\nDescription=Inspectan scheduled scan\n\n"
+            "[Timer]\nOnCalendar=%s\nPersistent=true\n\n"
+            "[Install]\nWantedBy=timers.target\n" % on_calendar(sc)
+        )
+    cmds = [["systemctl", "--user", "daemon-reload"]]
+    if sc["enabled"]:
+        cmds.append(["systemctl", "--user", "enable", "--now", TIMER])
+        cmds.append(["systemctl", "--user", "restart", TIMER])
+    else:
+        cmds.append(["systemctl", "--user", "disable", "--now", TIMER])
+    for c in cmds:
+        r = subprocess.run(c, capture_output=True, text=True)
+        if r.returncode != 0 and "disable" not in c:
+            return (r.stderr or r.stdout).strip()
+    return None
+
+
+def next_run():
+    r = subprocess.run(
+        ["systemctl", "--user", "show", TIMER, "-p", "NextElapseUSecRealtime", "--value"],
+        capture_output=True, text=True,
+    )
+    v = r.stdout.strip()
+    return v if v and v != "n/a" else ""
+
+
+def agent_path():
+    if os.path.isabs(AGENT):
+        return AGENT
+    for d in os.environ.get("PATH", "/usr/bin").split(":") + ["/usr/bin"]:
+        p = os.path.join(d, AGENT)
+        if os.access(p, os.X_OK):
+            return p
+    return "/usr/bin/" + AGENT
+
+
+def spawn_agent(*args):
+    try:
+        return subprocess.Popen([agent_path(), *args], start_new_session=True)
+    except OSError as e:
+        error_dialog(None, "inspectan-agent を起動できません", str(e))
+        return None
+
+
+# ---------------------------------------------------------------- dialogs
+
+def error_dialog(parent, title, text):
+    d = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
+                          buttons=Gtk.ButtonsType.CLOSE, text=title)
+    d.format_secondary_text(text)
+    d.run()
+    d.destroy()
+
+
+def confirm(parent, title, text, ok_label):
+    d = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
+                          buttons=Gtk.ButtonsType.NONE, text=title)
+    d.format_secondary_text(text)
+    d.add_button("キャンセル", Gtk.ResponseType.CANCEL)
+    d.add_button(ok_label, Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.CANCEL)
+    r = d.run()
+    d.destroy()
+    return r == Gtk.ResponseType.OK
+
+
+class HelperRun(Gtk.Dialog):
+    """Run inspectan-helper through pkexec and show its output."""
+
+    def __init__(self, parent, title, args, done):
+        super().__init__(title=title, transient_for=parent, modal=True)
+        self.set_default_size(620, 320)
+        self.done = done
+        box = self.get_content_area()
+        box.set_spacing(6)
+        box.set_border_width(10)
+        self.label = Gtk.Label(label="管理者の認証を待っています…", xalign=0)
+        box.pack_start(self.label, False, False, 0)
+        sw = Gtk.ScrolledWindow()
+        sw.set_vexpand(True)
+        self.buf = Gtk.TextBuffer()
+        tv = Gtk.TextView(buffer=self.buf, editable=False, monospace=True)
+        sw.add(tv)
+        box.pack_start(sw, True, True, 0)
+        self.close_btn = self.add_button("閉じる", Gtk.ResponseType.CLOSE)
+        self.close_btn.set_sensitive(False)
+        self.connect("response", lambda *_: self.destroy())
+        self.show_all()
+        threading.Thread(target=self._run, args=(args,), daemon=True).start()
+
+    def _append(self, text):
+        self.buf.insert(self.buf.get_end_iter(), text)
+        return False
+
+    def _run(self, args):
+        try:
+            p = subprocess.Popen(["pkexec", HELPER, *args], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
+        except OSError as e:
+            GLib.idle_add(self._finish, 127, str(e))
+            return
+        GLib.idle_add(self.label.set_text, "実行中…")
+        for line in p.stdout:
+            GLib.idle_add(self._append, line)
+        GLib.idle_add(self._finish, p.wait(), "")
+
+    def _finish(self, code, err):
+        if err:
+            self._append(err + "\n")
+        if code == 0:
+            self.label.set_text("完了しました。")
+        elif code in (126, 127):
+            self.label.set_text("認証が取り消されたか、実行できませんでした。")
+        else:
+            self.label.set_text("失敗しました (終了コード %d)。" % code)
+        self.close_btn.set_sensitive(True)
+        self.done(code)
+        return False
+
+
+# ---------------------------------------------------------------- main window
+
+class MainWindow(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(title=APP)
+        self.app = app
+        self.set_default_size(980, 640)
+        self.set_icon_name("security-high")
+        self.settings = load_settings()
+        self.report = None
+        self.scan_proc = None
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_border_width(10)
+        self.add(root)
+
+        # header: last result + buttons
+        head = Gtk.Box(spacing=10)
+        self.result_icon = Gtk.Image.new_from_icon_name("security-medium", Gtk.IconSize.DIALOG)
+        head.pack_start(self.result_icon, False, False, 0)
+        self.summary = Gtk.Label(xalign=0)
+        self.summary.set_line_wrap(True)
+        head.pack_start(self.summary, True, True, 0)
+        self.scan_btn = Gtk.Button(label="今すぐ検査")
+        self.scan_btn.connect("clicked", self.on_scan)
+        head.pack_end(self.scan_btn, False, False, 0)
+        refresh = Gtk.Button.new_from_icon_name("view-refresh", Gtk.IconSize.BUTTON)
+        refresh.set_tooltip_text("再読み込み")
+        refresh.connect("clicked", lambda *_: self.refresh())
+        head.pack_end(refresh, False, False, 0)
+        root.pack_start(head, False, False, 0)
+
+        self.banner = Gtk.InfoBar(message_type=Gtk.MessageType.WARNING)
+        self.banner_label = Gtk.Label(xalign=0)
+        self.banner_label.set_line_wrap(True)
+        self.banner.get_content_area().add(self.banner_label)
+        self.banner_btn = self.banner.add_button("初回検査を実行", 1)
+        self.banner.connect("response", lambda *_: self.on_first_run())
+        root.pack_start(self.banner, False, False, 0)
+
+        nb = Gtk.Notebook()
+        root.pack_start(nb, True, True, 0)
+        nb.append_page(self.build_findings(), Gtk.Label(label="検査結果"))
+        nb.append_page(self.build_quarantine(), Gtk.Label(label="隔離"))
+        nb.append_page(self.build_settings(), Gtk.Label(label="設定"))
+        self.notebook = nb
+
+        self.connect("destroy", lambda *_: app.quit())
+        self.show_all()
+        self.refresh()
+
+    # ---- findings tab
+    def build_findings(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_border_width(6)
+        top = Gtk.Box(spacing=8)
+        self.show_info = Gtk.CheckButton(label="情報も表示")
+        self.show_info.connect("toggled", lambda *_: self.fill_findings())
+        self.show_done = Gtk.CheckButton(label="対処済みも表示")
+        self.show_done.set_active(True)
+        self.show_done.connect("toggled", lambda *_: self.fill_findings())
+        top.pack_start(self.show_info, False, False, 0)
+        top.pack_start(self.show_done, False, False, 0)
+        self.count_label = Gtk.Label(xalign=1)
+        top.pack_end(self.count_label, False, False, 0)
+        box.pack_start(top, False, False, 0)
+
+        # icon, severity, title, path, package, status, index
+        self.store = Gtk.ListStore(str, str, str, str, str, str, int)
+        self.tree = Gtk.TreeView(model=self.store)
+        self.tree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        self.tree.get_selection().connect("changed", self.on_select)
+        col = Gtk.TreeViewColumn("重要度")
+        pi = Gtk.CellRendererPixbuf()
+        col.pack_start(pi, False)
+        col.add_attribute(pi, "icon-name", 0)
+        tx = Gtk.CellRendererText()
+        col.pack_start(tx, False)
+        col.add_attribute(tx, "text", 1)
+        self.tree.append_column(col)
+        for i, (name, width) in enumerate([("内容", 330), ("ファイル", 300), ("パッケージ", 120), ("状態", 100)]):
+            r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE)
+            c = Gtk.TreeViewColumn(name, r, text=i + 2)
+            c.set_resizable(True)
+            c.set_min_width(width // 2)
+            c.set_fixed_width(width)
+            c.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.tree.append_column(c)
+        sw = Gtk.ScrolledWindow()
+        sw.set_vexpand(True)
+        sw.add(self.tree)
+
+        self.detail = Gtk.TextBuffer()
+        dv = Gtk.TextView(buffer=self.detail, editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        dv.set_left_margin(6)
+        dsw = Gtk.ScrolledWindow()
+        dsw.set_min_content_height(110)
+        dsw.add(dv)
+        paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        paned.pack1(sw, True, False)
+        paned.pack2(dsw, False, False)
+        box.pack_start(paned, True, True, 0)
+
+        acts = Gtk.Box(spacing=6)
+        self.action_btns = {}
+        for key in ["quarantine", "reinstall", "accept", "ack-mac"]:
+            b = Gtk.Button(label=ACTION_LABEL[key])
+            b.connect("clicked", self.on_action, key)
+            b.set_sensitive(False)
+            acts.pack_start(b, False, False, 0)
+            self.action_btns[key] = b
+        box.pack_start(acts, False, False, 0)
+        return box
+
+    def visible_findings(self):
+        if not self.report:
+            return []
+        out = []
+        for i, f in enumerate(self.report.get("findings") or []):
+            if f["severity"] == "info" and not self.show_info.get_active():
+                continue
+            if f.get("status") and not self.show_done.get_active():
+                continue
+            out.append((i, f))
+        return out
+
+    def fill_findings(self):
+        self.store.clear()
+        for i, f in self.visible_findings():
+            sev, icon = SEVERITY.get(f["severity"], (f["severity"], ""))
+            self.store.append([icon, sev, f.get("title") or "", f.get("path") or "",
+                               f.get("package") or "", STATUS.get(f.get("status") or "", f.get("status") or ""), i])
+        fs = (self.report or {}).get("findings") or []
+        open_n = sum(1 for f in fs if f["severity"] != "info" and not f.get("status"))
+        self.count_label.set_text("未対処 %d 件 / 全 %d 件" % (open_n, len(fs)))
+        self.on_select(self.tree.get_selection())
+
+    def selected(self):
+        model, paths = self.tree.get_selection().get_selected_rows()
+        fs = self.report.get("findings") or []
+        return [fs[model[p][6]] for p in paths]
+
+    def on_select(self, sel):
+        rows = self.selected() if self.report else []
+        lines = []
+        for f in rows[:5]:
+            lines.append("■ %s" % f.get("title", ""))
+            for k, label in [("path", "ファイル"), ("package", "パッケージ"), ("signature", "検出名"), ("hash", "BLAKE3")]:
+                if f.get(k):
+                    lines.append("  %s: %s" % (label, f[k]))
+            if f.get("detail"):
+                lines.append("  " + f["detail"].replace("\n", "\n  "))
+            if f.get("status"):
+                lines.append("  状態: " + STATUS.get(f["status"], f["status"]))
+            lines.append("")
+        self.detail.set_text("\n".join(lines))
+        for key, b in self.action_btns.items():
+            b.set_sensitive(bool(rows) and all(key in (f.get("actions") or []) and not f.get("status") for f in rows))
+
+    def on_action(self, _btn, key):
+        rows = self.selected()
+        if not rows:
+            return
+        if key == "ack-mac":
+            if confirm(self, "AppArmor / SELinux が無効な状態を許容しますか？",
+                       "以後の検査ではこの項目を報告しません。設定タブからいつでも元に戻せます。", "許容する"):
+                self.settings["ack_mac"] = True
+                save_settings(self.settings)
+                self.ack_mac.set_active(True)
+                for f in rows:
+                    f["status"] = "accepted"
+                self.fill_findings()
+            return
+        paths = sorted({f["path"] for f in rows if f.get("path")})
+        if key == "reinstall":
+            pkgs = sorted({f["package"] for f in rows if f.get("package")})
+            if not pkgs or not confirm(
+                    self, "パッケージを再インストールしますか？",
+                    "次のパッケージを apt で再インストールします (ネットワーク接続が必要です):\n\n" + "\n".join(pkgs),
+                    "再インストール"):
+                return
+            self.run_helper("パッケージの再インストール", ["reinstall", *pkgs])
+        elif key == "quarantine":
+            if confirm(self, "ファイルを隔離しますか？",
+                       "次のファイルを隔離領域に移動し、実行できない状態にします。隔離タブから消去または復元できます。\n\n"
+                       + "\n".join(paths), "隔離"):
+                self.run_helper("隔離", ["quarantine", *paths])
+        elif key == "accept":
+            if confirm(self, "現在の状態を正常として登録しますか？",
+                       "心当たりのある変更である場合のみ承認してください。以後、これらは問題として報告されません。\n\n"
+                       + "\n".join(paths), "承認"):
+                self.run_helper("承認", ["accept", *paths])
+
+    def run_helper(self, title, args):
+        HelperRun(self, title, args, lambda code: self.refresh())
+
+    # ---- quarantine tab
+    def build_quarantine(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_border_width(6)
+        # id, date, path, reason, package
+        self.qstore = Gtk.ListStore(str, str, str, str, str)
+        self.qtree = Gtk.TreeView(model=self.qstore)
+        self.qtree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        for i, (name, w) in enumerate([("隔離日時", 160), ("元の場所", 360), ("理由", 260), ("パッケージ", 120)]):
+            r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE)
+            c = Gtk.TreeViewColumn(name, r, text=i + 1)
+            c.set_resizable(True)
+            c.set_fixed_width(w)
+            c.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            self.qtree.append_column(c)
+        sw = Gtk.ScrolledWindow()
+        sw.set_vexpand(True)
+        sw.add(self.qtree)
+        box.pack_start(sw, True, True, 0)
+        acts = Gtk.Box(spacing=6)
+        b = Gtk.Button(label="消去")
+        b.connect("clicked", self.on_qdelete)
+        acts.pack_start(b, False, False, 0)
+        b = Gtk.Button(label="元に戻す")
+        b.connect("clicked", self.on_qrestore)
+        acts.pack_start(b, False, False, 0)
+        b = Gtk.Button(label="パッケージを再インストール")
+        b.connect("clicked", self.on_qreinstall)
+        acts.pack_start(b, False, False, 0)
+        box.pack_start(acts, False, False, 0)
+        note = Gtk.Label(xalign=0, label="隔離したファイルは /var/lib/inspectan/quarantine に権限 000 で保管されます。"
+                                         "パッケージのファイルを隔離した場合は再インストールで修復してください。")
+        note.set_line_wrap(True)
+        box.pack_start(note, False, False, 0)
+        return box
+
+    def qselected(self):
+        model, paths = self.qtree.get_selection().get_selected_rows()
+        return [(model[p][0], model[p][2], model[p][4]) for p in paths]
+
+    def on_qdelete(self, _b):
+        sel = self.qselected()
+        if sel and confirm(self, "隔離したファイルを消去しますか？", "この操作は元に戻せません。\n\n"
+                           + "\n".join(p for _, p, _ in sel), "消去"):
+            self.run_helper("隔離ファイルの消去", ["delete", *[i for i, _, _ in sel]])
+
+    def on_qrestore(self, _b):
+        sel = self.qselected()
+        if sel and confirm(self, "隔離したファイルを元の場所に戻しますか？",
+                           "誤検出であることが確かな場合のみ戻してください。次回の検査で再度確認されます。\n\n"
+                           + "\n".join(p for _, p, _ in sel), "元に戻す"):
+            self.run_helper("隔離ファイルの復元", ["restore", *[i for i, _, _ in sel]])
+
+    def on_qreinstall(self, _b):
+        pkgs = sorted({pkg for _, _, pkg in self.qselected() if pkg})
+        if pkgs and confirm(self, "パッケージを再インストールしますか？", "\n".join(pkgs), "再インストール"):
+            self.run_helper("パッケージの再インストール", ["reinstall", *pkgs])
+
+    # ---- settings tab
+    def build_settings(self):
+        g = Gtk.Grid(column_spacing=12, row_spacing=10)
+        g.set_border_width(12)
+        s = self.settings
+        sc = s["schedule"]
+        row = 0
+
+        def label(text, r, bold=False):
+            lab = Gtk.Label(xalign=0)
+            lab.set_markup("<b>%s</b>" % GLib.markup_escape_text(text) if bold else GLib.markup_escape_text(text))
+            g.attach(lab, 0, r, 1, 1)
+
+        label("定期検査", row, True)
+        row += 1
+        self.sched_on = Gtk.Switch(active=bool(sc["enabled"]), halign=Gtk.Align.START)
+        label("定期的に検査する", row)
+        g.attach(self.sched_on, 1, row, 1, 1)
+        row += 1
+        label("頻度", row)
+        fbox = Gtk.Box(spacing=6)
+        self.freq = Gtk.ComboBoxText()
+        for k, v in [("daily", "毎日"), ("weekly", "毎週"), ("monthly", "毎月")]:
+            self.freq.append(k, v)
+        self.freq.set_active_id(sc["frequency"])
+        self.weekday = Gtk.ComboBoxText()
+        for i, d in enumerate(WEEKDAYS_JA):
+            self.weekday.append(str(i), d)
+        self.weekday.set_active_id(str(sc["weekday"]))
+        self.mday = Gtk.SpinButton.new_with_range(1, 28, 1)
+        self.mday.set_value(sc["day"])
+        self.mday_label = Gtk.Label(label="日")
+        fbox.pack_start(self.freq, False, False, 0)
+        fbox.pack_start(self.weekday, False, False, 0)
+        fbox.pack_start(self.mday, False, False, 0)
+        fbox.pack_start(self.mday_label, False, False, 0)
+        g.attach(fbox, 1, row, 1, 1)
+        self.freq.connect("changed", lambda *_: self.sync_freq())
+        row += 1
+        label("時刻", row)
+        tbox = Gtk.Box(spacing=4)
+        self.hour = Gtk.SpinButton.new_with_range(0, 23, 1)
+        self.hour.set_value(sc["hour"])
+        self.minute = Gtk.SpinButton.new_with_range(0, 59, 5)
+        self.minute.set_value(sc["minute"])
+        tbox.pack_start(self.hour, False, False, 0)
+        tbox.pack_start(Gtk.Label(label=":"), False, False, 0)
+        tbox.pack_start(self.minute, False, False, 0)
+        g.attach(tbox, 1, row, 1, 1)
+        row += 1
+        self.next_label = Gtk.Label(xalign=0)
+        g.attach(self.next_label, 1, row, 1, 1)
+        row += 1
+        note = Gtk.Label(xalign=0, label="電源が切れていて実行できなかった場合は、次回ログイン後に実行します。")
+        g.attach(note, 1, row, 1, 1)
+        row += 1
+
+        label("表示", row, True)
+        row += 1
+        label("実行中の表示", row)
+        self.indicator = Gtk.ComboBoxText()
+        for k, v in INDICATORS:
+            self.indicator.append(k, v)
+        self.indicator.set_active_id(s.get("indicator", "auto"))
+        g.attach(self.indicator, 1, row, 1, 1)
+        row += 1
+        label("OK の表示時間 (秒)", row)
+        self.ok_seconds = Gtk.SpinButton.new_with_range(1, 60, 1)
+        self.ok_seconds.set_value(s.get("ok_seconds", 5))
+        self.ok_seconds.set_halign(Gtk.Align.START)
+        g.attach(self.ok_seconds, 1, row, 1, 1)
+        row += 1
+
+        label("セキュリティ機構", row, True)
+        row += 1
+        self.ack_mac = Gtk.CheckButton(label="AppArmor / SELinux が無効でも報告しない")
+        self.ack_mac.set_active(bool(s.get("ack_mac")))
+        g.attach(self.ack_mac, 1, row, 1, 1)
+        row += 1
+
+        label("自動起動", row, True)
+        row += 1
+        wm = Gtk.Button(label="WindowMaker の autostart に登録")
+        wm.set_halign(Gtk.Align.START)
+        wm.set_tooltip_text("~/GNUstep/Library/WindowMaker/autostart にログイン時処理を追加します "
+                            "(XDG 自動起動に対応しない環境向け)")
+        wm.connect("clicked", self.on_wm_autostart)
+        g.attach(wm, 1, row, 1, 1)
+        row += 1
+        self.firstboot_label = Gtk.Label(xalign=0)
+        self.firstboot_label.set_line_wrap(True)
+        g.attach(self.firstboot_label, 1, row, 1, 1)
+        row += 1
+
+        btns = Gtk.Box(spacing=6)
+        save = Gtk.Button(label="設定を保存")
+        save.connect("clicked", self.on_save_settings)
+        btns.pack_end(save, False, False, 0)
+        rebase = Gtk.Button(label="比較用データを作り直す…")
+        rebase.connect("clicked", self.on_rebaseline)
+        btns.pack_start(rebase, False, False, 0)
+        g.attach(btns, 0, row, 2, 1)
+        self.sync_freq()
+        self.update_next()
+        sw = Gtk.ScrolledWindow()
+        sw.add(g)
+        return sw
+
+    def sync_freq(self):
+        f = self.freq.get_active_id()
+        self.weekday.set_visible(f == "weekly")
+        self.mday.set_visible(f == "monthly")
+        self.mday_label.set_visible(f == "monthly")
+
+    def update_next(self):
+        if self.settings["schedule"]["enabled"]:
+            n = next_run()
+            self.next_label.set_text("次回の予定: %s (%s)" % (n or "未定", on_calendar(self.settings["schedule"])))
+        else:
+            self.next_label.set_text("定期検査はオフです")
+
+    def on_save_settings(self, _b):
+        s = self.settings
+        s["schedule"] = {
+            "enabled": self.sched_on.get_active(),
+            "frequency": self.freq.get_active_id() or "daily",
+            "weekday": int(self.weekday.get_active_id() or 0),
+            "day": int(self.mday.get_value()),
+            "hour": int(self.hour.get_value()),
+            "minute": int(self.minute.get_value()),
+        }
+        s["indicator"] = self.indicator.get_active_id() or "auto"
+        s["ok_seconds"] = int(self.ok_seconds.get_value())
+        s["ack_mac"] = self.ack_mac.get_active()
+        save_settings(s)
+        err = apply_schedule(s["schedule"])
+        if err:
+            error_dialog(self, "定期検査を設定できませんでした", err)
+        self.update_next()
+
+    def on_wm_autostart(self, _b):
+        p = os.path.expanduser("~/GNUstep/Library/WindowMaker/autostart")
+        line = "%s login &\n" % shlex.quote(agent_path())
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            cur = open(p).read() if os.path.exists(p) else "#!/bin/sh\n"
+            if "inspectan-agent" not in cur:
+                with open(p, "w") as f:
+                    f.write(cur.rstrip("\n") + "\n" + line)
+                os.chmod(p, 0o755)
+        except OSError as e:
+            error_dialog(self, "登録できませんでした", str(e))
+            return
+        d = Gtk.MessageDialog(transient_for=self, modal=True, buttons=Gtk.ButtonsType.OK, text="登録しました")
+        d.format_secondary_text(p)
+        d.run()
+        d.destroy()
+
+    def on_rebaseline(self, _b):
+        if confirm(self, "比較用データを作り直しますか？",
+                   "現在のシステムの状態をすべて正常として登録し直します。未対処の問題がある場合は先に対処してください。"
+                   "完了まで数分かかることがあります。", "作り直す"):
+            self.run_helper("比較用データの作り直し", ["rebaseline"])
+
+    # ---- scan / refresh
+    def on_scan(self, _b):
+        if self.scan_proc and self.scan_proc.poll() is None:
+            return
+        self.scan_proc = spawn_agent("scan")
+        if self.scan_proc:
+            self.scan_btn.set_sensitive(False)
+            self.scan_btn.set_label("検査中…")
+            GLib.timeout_add(500, self.poll_scan)
+
+    def poll_scan(self):
+        if self.scan_proc and self.scan_proc.poll() is None:
+            return True
+        self.scan_btn.set_sensitive(True)
+        self.scan_btn.set_label("今すぐ検査")
+        self.refresh()
+        return False
+
+    def on_first_run(self):
+        if first_run_dialog(self):
+            self.banner.hide()
+            self.scan_proc = spawn_agent("init")
+            if self.scan_proc:
+                self.scan_btn.set_sensitive(False)
+                self.scan_btn.set_label("初回検査中…")
+                GLib.timeout_add(500, self.poll_scan)
+
+    def refresh(self):
+        st = query("status")
+        rep = query("report")
+        self.report = (rep or {}).get("report")
+        q = query("quarantine-list")
+        self.qstore.clear()
+        for it in (q or {}).get("items") or []:
+            self.qstore.append([it["id"], it.get("quarantined_at_text", ""), it.get("orig_path", ""),
+                                it.get("reason", ""), it.get("package") or ""])
+        if st is None:
+            self.summary.set_markup("<b>検査サービスに接続できません</b>\n%s" % GLib.markup_escape_text(SOCKET))
+            self.result_icon.set_from_icon_name("dialog-error", Gtk.IconSize.DIALOG)
+            self.banner.hide()
+        else:
+            if not st.get("baseline"):
+                self.banner_label.set_text(
+                    "比較用データがまだありません。初回検査を実行して、現在の状態を記録してください。")
+                self.banner.show()
+            else:
+                self.banner.hide()
+            r = self.report
+            if r:
+                res = r.get("result", "")
+                icon = {"ok": "security-high", "resolved": "security-high", "problems": "security-low"}.get(res, "dialog-error")
+                self.result_icon.set_from_icon_name(icon, Gtk.IconSize.DIALOG)
+                kind = "初回検査" if r.get("kind") == "init" else "検査"
+                self.summary.set_markup(
+                    "<b>最終%s: %s</b>\n開始 %s　終了 %s　所要時間 %s\n対象 %d ファイル　%s" % (
+                        kind, GLib.markup_escape_text(RESULT.get(res, res)),
+                        r.get("started_at_text", ""), r.get("finished_at_text", ""), r.get("elapsed_text", ""),
+                        (r.get("stats") or {}).get("files", 0),
+                        GLib.markup_escape_text((r.get("mac") and mac_text(r["mac"])) or "")))
+            else:
+                self.summary.set_markup("<b>まだ検査結果がありません</b>")
+        self.firstboot_label.set_text(
+            "OS 初回起動時の自動検査: %s (インストール時の設定。変更は dpkg-reconfigure inspectan)"
+            % ("待機中" if st and st.get("firstboot_pending") else "設定済み / 実行済み"))
+        self.fill_findings()
+
+
+def mac_text(m):
+    aa = {"enabled": "AppArmor 有効", "disabled": "AppArmor 無効"}.get(m.get("apparmor"), "AppArmor なし")
+    if m.get("apparmor") == "enabled" and m.get("apparmor_profiles") is not None:
+        aa += " (%d プロファイル)" % m["apparmor_profiles"]
+    se = {"enforcing": "SELinux enforcing", "permissive": "SELinux permissive"}.get(m.get("selinux"), "")
+    return " / ".join(x for x in [aa, se] if x)
+
+
+def first_run_dialog(parent):
+    d = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.INFO,
+                          buttons=Gtk.ButtonsType.NONE, text="Inspectan: 初回検査を行います")
+    d.format_secondary_text(
+        "改竄を検出するための比較用データを作成します。\n"
+        "システム内の実行ファイルとモジュールをすべて読み取るため、数分かかることがあります"
+        " (目安: 1〜3 分)。検査中もパソコンは通常どおり使えます。\n\n"
+        "実行ボタンを押すと開始します。")
+    d.set_icon_name("security-high")
+    d.add_button("後で", Gtk.ResponseType.CANCEL)
+    d.add_button("実行", Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.OK)
+    r = d.run()
+    d.destroy()
+    return r == Gtk.ResponseType.OK
+
+
+def alert_dialog():
+    rep = (query("report") or {}).get("report") or {}
+    fs = [f for f in rep.get("findings") or [] if f["severity"] != "info" and not f.get("status")]
+    if not fs:
+        return True
+    d = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
+                          text="Inspectan: 問題が見つかりました (%d 件)" % len(fs))
+    d.set_title(APP)
+    d.set_icon_name("dialog-warning")
+    d.set_keep_above(True)
+    lines = ["検査 %s〜%s (所要時間 %s)" % (rep.get("started_at_text", ""), rep.get("finished_at_text", ""),
+                                         rep.get("elapsed_text", "")), ""]
+    for f in fs[:8]:
+        lines.append("・[%s] %s %s" % (SEVERITY.get(f["severity"], ("",))[0], f.get("title", ""), f.get("path") or ""))
+    if len(fs) > 8:
+        lines.append("ほか %d 件" % (len(fs) - 8))
+    d.format_secondary_text("\n".join(lines))
+    d.add_button("後で", Gtk.ResponseType.CANCEL)
+    d.add_button("内容を確認して対処", Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.OK)
+    r = d.run()
+    d.destroy()
+    return r == Gtk.ResponseType.OK
+
+
+class App:
+    """Plain Gtk.main loop (no GApplication): works without a session D-Bus (bare X11 / GNUstep)."""
+
+    def __init__(self):
+        self.win = None
+
+    def quit(self):
+        Gtk.main_quit()
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "--first-run":
+        st = query("status") or {}
+        if not st.get("baseline") and first_run_dialog(None):
+            spawn_agent("init")
+        return 0
+    if mode == "--alert" and not alert_dialog():
+        return 0
+    app = App()
+    app.win = MainWindow(app)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

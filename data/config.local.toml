@@ -1,0 +1,15 @@
+# Inspectan local configuration.
+#
+# The built-in defaults are listed in /usr/share/doc/inspectan/config.toml.defaults.
+# A key set here replaces the default key as a whole (e.g. `root` replaces the
+# whole list of roots, so copy the defaults first when extending it).
+#
+# Examples:
+#
+# hash_threads = 4
+#
+# [clamav]
+# prefer_clamd = true
+#
+# [shell]
+# min_uid = 1000

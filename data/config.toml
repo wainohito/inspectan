@@ -1,0 +1,187 @@
+# Inspectan system configuration (/etc/inspectan/config.toml)
+#
+# Keys written here replace the built-in defaults key by key
+# (an array such as `root` or `policy` replaces the whole default list).
+#
+# mode = "all"          : every regular file and symlink is tracked
+# mode = "executables"  : files with an exec bit, or whose name matches `include`
+
+# 0 = one hashing thread per CPU
+hash_threads = 0
+
+# Library directories listed in /etc/ld.so.conf(.d) are added as scan roots.
+ldconf = true
+
+# File-name patterns tracked inside "executables" roots even without an exec bit.
+include = [
+  "*.so", "*.so.*", "*.ko", "*.ko.xz", "*.ko.zst", "*.ko.gz",
+  "*.py", "*.pm", "*.pl", "*.rb", "*.sh",
+  "*.service", "*.timer", "*.socket", "*.path",
+]
+
+# Paths never tracked (directories matched here are not descended into).
+exclude = [
+  "**/__pycache__",
+  "**/*.pyc",
+  "/usr/lib/modules/*/build",
+  "/usr/lib/modules/*/source",
+]
+
+[[root]]
+path = "/"
+recursive = false
+mode = "all"
+
+[[root]]
+path = "/usr/bin"
+mode = "all"
+
+[[root]]
+path = "/usr/sbin"
+mode = "all"
+
+[[root]]
+path = "/usr/local/bin"
+mode = "all"
+
+[[root]]
+path = "/usr/local/sbin"
+mode = "all"
+
+[[root]]
+path = "/usr/games"
+mode = "all"
+
+[[root]]
+path = "/usr/lib"
+mode = "executables"
+
+[[root]]
+path = "/usr/lib32"
+mode = "executables"
+
+[[root]]
+path = "/usr/lib64"
+mode = "executables"
+
+[[root]]
+path = "/usr/libexec"
+mode = "executables"
+
+[[root]]
+path = "/usr/local/lib"
+mode = "executables"
+
+[[root]]
+path = "/usr/local/libexec"
+mode = "executables"
+
+[[root]]
+path = "/opt"
+mode = "executables"
+
+# GNUstep / NeXTSPACE domains
+[[root]]
+path = "/Applications"
+mode = "executables"
+
+[[root]]
+path = "/Library"
+mode = "executables"
+
+[[root]]
+path = "/usr/NextSpace"
+mode = "executables"
+
+# Persistence points
+[[root]]
+path = "/etc/systemd/system"
+mode = "all"
+
+[[root]]
+path = "/etc/cron.d"
+mode = "all"
+
+[[root]]
+path = "/etc/cron.hourly"
+mode = "all"
+
+[[root]]
+path = "/etc/cron.daily"
+mode = "all"
+
+[[root]]
+path = "/etc/cron.weekly"
+mode = "all"
+
+[[root]]
+path = "/etc/cron.monthly"
+mode = "all"
+
+[[root]]
+path = "/var/spool/cron/crontabs"
+mode = "all"
+
+# What to do with a file that belongs to no Debian package and ClamAV finds clean.
+#   review          : report it and wait for the user to approve it (default)
+#   accept-if-clean : register it automatically and list it as information
+# First matching rule wins.
+[[policy]]
+path = "/usr/local/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/opt/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/Applications/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/Library/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/usr/NextSpace/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/usr/lib/modules/*/updates/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/home/**"
+unowned = "accept-if-clean"
+
+[[policy]]
+path = "/root/**"
+unowned = "accept-if-clean"
+
+[shell]
+# System-wide shell / session startup files.
+system = [
+  "/etc/profile", "/etc/profile.d/*", "/etc/bash.bashrc", "/etc/environment",
+  "/etc/environment.d/*.conf", "/etc/security/pam_env.conf",
+  "/etc/zsh/*", "/etc/zshenv", "/etc/zprofile", "/etc/zshrc",
+  "/etc/fish/config.fish", "/etc/fish/conf.d/*.fish",
+  "/etc/X11/Xsession", "/etc/X11/Xsession.d/*", "/etc/xprofile",
+  "/etc/GNUstep/GNUstep.conf",
+]
+# Per-user files, relative to each home directory.
+user = [
+  ".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases",
+  ".zshrc", ".zshenv", ".zprofile", ".zlogin",
+  ".config/fish/config.fish", ".config/fish/conf.d/*.fish",
+  ".xprofile", ".xsessionrc", ".xinitrc", ".pam_environment",
+  ".config/environment.d/*.conf",
+  "GNUstep/Library/WindowMaker/autostart",
+]
+min_uid = 1000
+include_root = true
+
+[clamav]
+# Use clamd (clamdscan --fdpass) when it is running; otherwise clamscan.
+prefer_clamd = true
+max_filesize = "200M"
+max_scansize = "400M"

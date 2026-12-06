@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Inspectan
+Name[ja]=Inspectan 改竄検知
+GenericName=Tamper Detection
+GenericName[ja]=改竄検知
+Comment=Check system files for tampering and remediate
+Comment[ja]=システムファイルの改竄を検査し、対処します
+Exec=inspectan-gui
+Icon=security-high
+Terminal=false
+Categories=System;Security;
+Keywords=security;integrity;malware;clamav;debsums;
+Keywords[ja]=セキュリティ;改竄;ウイルス;
+Actions=Scan;
+
+[Desktop Action Scan]
+Name=Scan now
+Name[ja]=今すぐ検査
+Exec=inspectan-agent scan

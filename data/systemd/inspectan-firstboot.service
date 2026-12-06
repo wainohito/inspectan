@@ -1,0 +1,43 @@
+[Unit]
+Description=Inspectan first-boot baseline scan
+Documentation=man:inspectan(8)
+ConditionPathExists=/var/lib/inspectan/firstboot-pending
+After=local-fs.target clamav-freshclam.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/inspectan/inspectan firstboot
+SuccessExitStatus=1
+User=root
+# Read-only scanning: the only capability kept is "read any file".
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/inspectan
+StateDirectory=inspectan inspectan/tmp
+StateDirectoryMode=0755
+# /tmp, /var/tmp and /dev/shm must stay visible: they are where intruders drop files.
+DevicePolicy=closed
+Environment=TMPDIR=/var/lib/inspectan/tmp
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# Stay out of the way of interactive work.
+Nice=10
+CPUSchedulingPolicy=batch
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target

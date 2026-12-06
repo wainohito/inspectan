@@ -1,0 +1,21 @@
+Source: inspectan-gnustep
+Section: admin
+Priority: optional
+Maintainer: wainohito <wainohito@gmail.com>
+Build-Depends: debhelper-compat (= 13), clang,
+ nextspace-j-core | gnustep-make,
+ nextspace-j-core | libgnustep-gui-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: inspectan-gnustep
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${gnustep:Depends}, inspectan (>= 0.1.0), sudo
+Description: tamper detection for Debian - GNUstep review and remediation app
+ Inspectan.app for NeXTSPACE / NextSpace-J and GNUstep desktops: review
+ findings, quarantine / delete / restore files, reinstall packages, approve
+ changes and configure scheduled scans. Privileged actions ask for the
+ user's password in a panel and run inspectan-helper through sudo.
+ .
+ inspectan-agent opens this app instead of the GTK one under WindowMaker or
+ when inspectan-gui is not installed.

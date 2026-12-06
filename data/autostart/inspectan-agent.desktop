@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Inspectan Agent
+Name[ja]=Inspectan エージェント
+Comment=First-run check and scheduled scan support for Inspectan
+Comment[ja]=初回検査の案内と定期検査の準備
+Exec=inspectan-agent login
+Icon=security-high
+NoDisplay=true
+X-GNOME-Autostart-Delay=15
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,8 @@
+{
+  ApplicationName = "Inspectan";
+  ApplicationDescription = "改竄検知 — dpkg 整合性 + ClamAV";
+  ApplicationRelease = "0.1.0";
+  Copyright = "Copyright (c) 2026 wainohito";
+  CopyrightDescription = "MIT License";
+  NSIcon = "Inspectan.png";
+}

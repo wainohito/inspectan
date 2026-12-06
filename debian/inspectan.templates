@@ -1,0 +1,11 @@
+Template: inspectan/firstboot
+Type: boolean
+Default: true
+Description: Run the first scan automatically on the first boot?
+ When Inspectan is installed as part of a new system (Debian installer,
+ live-build image), the baseline scan can run automatically on the first
+ boot. Otherwise it is started from the dialog shown at the first login.
+Description-ja.UTF-8: OS の初回起動時に自動で初回検査を行いますか?
+ インストーラや ISO イメージで新しいシステムに組み込んだ場合、
+ 初回起動時に比較用データを自動で作成します。そうでない場合は、
+ 初回ログイン時に表示されるダイアログから開始します。
