@@ -213,25 +213,42 @@ fn finding(
 }
 
 /// /etc/systemd/system/<rel> was enabled by a package (deb-systemd-helper keeps a record).
-/// `/vmlinuz`, `/initrd.img` and their `.old` links, when they point at the
-/// image of an installed kernel in /boot (linux-image-*'s postinst re-points them).
+/// Image prefix ("vmlinuz-", "initrd.img-" ...) for the kernel symlinks the kernel
+/// packages' hooks keep up to date: `/vmlinuz`, `/initrd.img` and their `.old`
+/// (Debian), or the same names in /boot (Ubuntu, `link_in_boot = yes`).
+/// `vmlinux` is the name on some architectures (ppc64el, ...).
+fn kernel_link_prefix(path: &str) -> Option<&'static str> {
+    let name = path.strip_prefix("/boot/").or_else(|| path.strip_prefix('/'))?;
+    match name.strip_suffix(".old").unwrap_or(name) {
+        "vmlinuz" => Some("vmlinuz-"),
+        "vmlinux" => Some("vmlinux-"),
+        "initrd.img" => Some("initrd.img-"),
+        _ => None,
+    }
+}
+
+/// Kernel version of a symlink target such as `boot/vmlinuz-6.12.1-amd64`,
+/// when it is an image in /boot (relative to the link's directory or absolute).
+fn kernel_link_version(link: &str, target: &Path, prefix: &str) -> Option<String> {
+    let base = Path::new(link).parent()?;
+    let target = if target.is_absolute() { target.to_path_buf() } else { base.join(target) };
+    if target.parent()? != Path::new("/boot") {
+        return None;
+    }
+    match target.file_name()?.to_str()?.strip_prefix(prefix) {
+        Some(v) if !v.is_empty() && !v.contains('/') && v != "." && v != ".." => Some(v.to_string()),
+        _ => None,
+    }
+}
+
+/// A kernel symlink that points at the image of an installed kernel
+/// (the image is in /boot and the kernel's modules directory exists).
 fn kernel_link(path: &str) -> bool {
-    let prefix = match path {
-        "/vmlinuz" | "/vmlinuz.old" => "vmlinuz-",
-        "/initrd.img" | "/initrd.img.old" => "initrd.img-",
-        _ => return false,
-    };
-    let target = match fs::read_link(path) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
-    let target = if target.is_absolute() { target } else { Path::new("/").join(target) };
-    let ok_dir = target.parent().map(|d| d == Path::new("/boot")).unwrap_or(false);
-    let ver = match target.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(prefix)) {
-        Some(v) if !v.is_empty() && !v.contains('/') && !v.contains("..") => v.to_string(),
-        _ => return false,
-    };
-    ok_dir && target.is_file() && Path::new("/usr/lib/modules").join(&ver).is_dir()
+    let Some(prefix) = kernel_link_prefix(path) else { return false };
+    let Ok(target) = fs::read_link(path) else { return false };
+    let Some(ver) = kernel_link_version(path, &target, prefix) else { return false };
+    Path::new("/boot").join(format!("{prefix}{ver}")).is_file()
+        && ["/usr/lib/modules", "/lib/modules"].iter().any(|d| Path::new(d).join(&ver).is_dir())
 }
 
 fn deb_systemd_enabled(path: &str) -> bool {
@@ -373,6 +390,8 @@ fn inner(
             let e = &base.files[&k];
             let gone_ok = match (&e.origin, &e.pkg) {
                 (Origin::Alternatives, _) => true,
+                // removed together with an old kernel
+                (_, None) if kernel_link_prefix(&k).is_some() => true,
                 (_, Some(stem)) => match dpkg.pkg_by_stem(stem) {
                     None => true,
                     Some(id) => dpkg.pkgs[id as usize].list_ctime > e.seen_at,
@@ -532,7 +551,7 @@ fn inner(
                 if let Some(o) = old.filter(|o| !init && o.hash == h) {
                     meta_check(o, None, &mut findings, &mut updates, &mut stats);
                 } else if !init && meta.is_link && kernel_link(&key) {
-                    // /vmlinuz, /initrd.img (.old): re-pointed by the kernel packages' hooks
+                    // /vmlinuz, /initrd.img (.old), also in /boot: re-pointed by the kernel packages' hooks
                     stats.pkg_updated += 1;
                     updated_pkgs.insert("(カーネルのリンク)".into());
                     updates.push((key.clone(), mk(None, Origin::Package)));
@@ -775,4 +794,31 @@ fn inner(
             .collect(),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod kernel_link_tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert_eq!(kernel_link_prefix("/vmlinuz"), Some("vmlinuz-"));
+        assert_eq!(kernel_link_prefix("/initrd.img.old"), Some("initrd.img-"));
+        assert_eq!(kernel_link_prefix("/boot/vmlinuz.old"), Some("vmlinuz-"));
+        assert_eq!(kernel_link_prefix("/boot/vmlinux"), Some("vmlinux-"));
+        assert_eq!(kernel_link_prefix("/usr/vmlinuz"), None);
+        assert_eq!(kernel_link_prefix("/vmlinuz-6.1"), None);
+    }
+
+    #[test]
+    fn versions() {
+        let v = |l: &str, t: &str, p: &str| kernel_link_version(l, Path::new(t), p);
+        assert_eq!(v("/vmlinuz", "boot/vmlinuz-6.12.1-amd64", "vmlinuz-").as_deref(), Some("6.12.1-amd64"));
+        assert_eq!(v("/boot/vmlinuz", "vmlinuz-6.8.0-45-generic", "vmlinuz-").as_deref(), Some("6.8.0-45-generic"));
+        assert_eq!(v("/initrd.img", "/boot/initrd.img-6.1.0-9-686", "initrd.img-").as_deref(), Some("6.1.0-9-686"));
+        assert_eq!(v("/vmlinuz", "tmp/vmlinuz-6.1", "vmlinuz-"), None);
+        assert_eq!(v("/vmlinuz", "boot/../tmp/vmlinuz-6.1", "vmlinuz-"), None);
+        assert_eq!(v("/vmlinuz", "boot/initrd.img-6.1", "vmlinuz-"), None);
+        assert_eq!(v("/vmlinuz", "boot/vmlinuz-", "vmlinuz-"), None);
+    }
 }

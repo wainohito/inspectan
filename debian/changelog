@@ -1,3 +1,14 @@
+inspectan (0.2.1-1) unstable; urgency=medium
+
+  * Kernel symlinks (/vmlinuz, /initrd.img and their .old, also in /boot
+    as on Ubuntu; vmlinux on some architectures) that point at an
+    installed kernel's image in /boot are registered as a kernel update
+    instead of being reported as changed files outside the packages on
+    every kernel upgrade. Their removal with an old kernel is not
+    reported either.
+
+ -- wainohito <wainohito@gmail.com>  Thu, 17 Dec 2026 00:26:11 +0900
+
 inspectan (0.2.0-1) unstable; urgency=medium
 
   * Add the "対象" tab to inspectan-gui: the directories scanned on this
