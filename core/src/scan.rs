@@ -213,6 +213,27 @@ fn finding(
 }
 
 /// /etc/systemd/system/<rel> was enabled by a package (deb-systemd-helper keeps a record).
+/// `/vmlinuz`, `/initrd.img` and their `.old` links, when they point at the
+/// image of an installed kernel in /boot (linux-image-*'s postinst re-points them).
+fn kernel_link(path: &str) -> bool {
+    let prefix = match path {
+        "/vmlinuz" | "/vmlinuz.old" => "vmlinuz-",
+        "/initrd.img" | "/initrd.img.old" => "initrd.img-",
+        _ => return false,
+    };
+    let target = match fs::read_link(path) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let target = if target.is_absolute() { target } else { Path::new("/").join(target) };
+    let ok_dir = target.parent().map(|d| d == Path::new("/boot")).unwrap_or(false);
+    let ver = match target.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(prefix)) {
+        Some(v) if !v.is_empty() && !v.contains('/') && !v.contains("..") => v.to_string(),
+        _ => return false,
+    };
+    ok_dir && target.is_file() && Path::new("/usr/lib/modules").join(&ver).is_dir()
+}
+
 fn deb_systemd_enabled(path: &str) -> bool {
     match path.strip_prefix("/etc/systemd/system/") {
         Some(rel) if !rel.contains("..") => {
@@ -510,6 +531,11 @@ fn inner(
             Owner::None => {
                 if let Some(o) = old.filter(|o| !init && o.hash == h) {
                     meta_check(o, None, &mut findings, &mut updates, &mut stats);
+                } else if !init && meta.is_link && kernel_link(&key) {
+                    // /vmlinuz, /initrd.img (.old): re-pointed by the kernel packages' hooks
+                    stats.pkg_updated += 1;
+                    updated_pkgs.insert("(カーネルのリンク)".into());
+                    updates.push((key.clone(), mk(None, Origin::Package)));
                 } else if !init && meta.is_link && deb_systemd_enabled(&key) {
                     // unit enablement done by a package's maintainer script (deb-systemd-helper)
                     stats.pkg_updated += 1;

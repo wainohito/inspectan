@@ -455,7 +455,12 @@ static NSString *Join(id a, NSString *sep)
   [h setFont:bold];
   [v addSubview:h];
   y -= 30;
-  [v addSubview:Button(NSMakeRect(C, y, 280, 26), @"WindowMaker の autostart に登録", self, @selector(wmAutostart:))];
+  if ([[NSFileManager defaultManager] isExecutableFileAtPath:@"/usr/NextSpace/bin/nextspace-autostart"]) {
+    /* NEXTSPACE starts the agent at login itself (nextspace-autostart) */
+    [v addSubview:Label(NSMakeRect(C, y, 640, 22), @"NEXTSPACE ではログイン時に自動で起動します (設定は不要です)。")];
+  } else {
+    [v addSubview:Button(NSMakeRect(C, y, 280, 26), @"WindowMaker の autostart に登録", self, @selector(wmAutostart:))];
+  }
   y -= 26;
   firstbootLabel = Label(NSMakeRect(C, y, 640, 22), @"");
   [v addSubview:firstbootLabel];

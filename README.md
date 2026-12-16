@@ -154,7 +154,8 @@ StatusNotifierItem は StatusNotifierHost が登録されている場合だけ�
 ## 初回検査
 
 - 通常のインストール: 初回ログイン時に `inspectan-agent login` (XDG 自動起動) が説明ダイアログを出し、「実行」で開始。
-  WindowMaker / NeXTSPACE では GUI の設定タブから `~/GNUstep/Library/WindowMaker/autostart` に登録できます。
+  WindowMaker では GUI の設定タブから `~/GNUstep/Library/WindowMaker/autostart` に登録できます。
+  NEXTSPACE (NextSpace-J) ではログイン時に `nextspace-autostart` が起動するので登録は不要です (設定タブにボタンは出ません)。
 - ISO / インストーラ: debconf `inspectan/firstboot` (既定 true、preseed 可) が有効なら、
   インストーラの chroot 内でマーカーを作成し、初回起動時に `inspectan-firstboot.service` が自動で検査します。
   ```
